@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SP PickTrack</title>
+<meta name="claude:search" content="Pick productivity tracker for warehouse handling units. Scan a user ID and HU number to start a task, scan the HU again to finish, view a dashboard and export CSV. Barcode scanner time tracking app.">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef0f3;--card:#fff;--ink:#17202b;--mute:#5d6978;--line:#d5dae1;--tag:#ffc21a;--ok:#13804a;--bad:#c4262e;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#10151c;--card:#1a222d;--ink:#edf1f6;--mute:#9aa6b5;--line:#2d3846;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#10151c;--card:#1a222d;--ink:#edf1f6;--mute:#9aa6b5;--line:#2d3846;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px Barlow,system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:14px}h1{margin:0 0 12px;font-weight:800;font-size:26px;border-left:10px solid var(--tag);padding-left:10px}
+h2{font-size:18px;margin:20px 0 8px}button,input{font:inherit;color:inherit}
+button{cursor:pointer;border:2px solid var(--line);background:var(--card);border-radius:8px;padding:10px}
+nav,.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}nav button[aria-selected=true]{background:var(--ink);color:var(--bg);border-color:var(--ink);font-weight:600}
+.two{margin:12px 0}.step{text-align:left;min-width:0;overflow-wrap:anywhere}.step b{display:block;font-size:20px}.step.on{border-color:var(--tag);box-shadow:inset 0 -6px var(--tag)}
+input{width:100%;padding:16px;font-size:24px;font-weight:600;border:3px solid var(--ink);border-radius:8px;background:var(--card)}
+#msg{margin:12px 0;padding:16px;border-radius:8px;font-weight:600;font-size:19px;background:var(--card);border:2px solid var(--line)}
+#msg.ok{background:var(--ok);border-color:var(--ok);color:#fff}#msg.bad{background:var(--bad);border-color:var(--bad);color:#fff;animation:sh .35s 2}
+@keyframes sh{25%{transform:translateX(-8px)}75%{transform:translateX(8px)}}@media(prefers-reduced-motion:reduce){#msg.bad{animation:none}}
+.row{display:flex;justify-content:space-between;gap:10px;width:100%;text-align:left;margin-bottom:8px;background:var(--card);border:1px solid var(--line);border-left:8px solid var(--tag);border-radius:8px;padding:10px}
+.row.done{border-left-color:var(--ok)}.row b{display:block;font-size:19px}.row small{color:var(--mute)}.row>span:last-child{text-align:right;font-variant-numeric:tabular-nums}
+.num{background:var(--card);border-radius:8px;padding:14px;border-top:8px solid var(--tag)}.num.done{border-top-color:var(--ok)}.num b{display:block;font-size:48px;font-weight:800;line-height:1}
+#exp{width:100%;background:var(--tag);color:#17202b;border-color:var(--tag);font-weight:800}[hidden]{display:none!important}
+</style></head><body><main>
+<h1>SP PickTrack</h1>
+<nav><button id="t1" aria-selected="true">Scan</button><button id="t2" aria-selected="false">Dashboard</button></nav>
+<section id="scan">
+<div class="two"><button class="step on" id="cu">User ID<b id="uv">Scan to start</b></button><button class="step" id="ch">HU number<b id="hv">Scan to finish</b></button></div>
+<input id="in" placeholder="Scan barcode" autocomplete="off" enterkeyhint="done" aria-label="Scan barcode">
+<div id="msg" role="alert">Connecting…</div>
+<h2>In process</h2><div id="live"></div>
+</section>
+<section id="dash" hidden>
+<label for="day" style="display:block;margin-top:12px;font-weight:600">Date</label><input type="date" id="day">
+<div class="two"><div class="num done"><b id="nd">0</b>Completed</div><div class="num"><b id="np">0</b>In process</div></div>
+<div class="num" style="margin-bottom:12px"><h2 style="margin:0 0 6px">Highest picking (top 4)</h2><div id="top"></div></div>
+<button id="exp">Export CSV (selected date)</button>
+<button id="expall" style="width:100%;margin-top:8px">Export CSV (last 7 days)</button>
+<h2>Last 10 HU activity</h2><div id="last"></div>
+</section></main>
+<script>
+const $=i=>document.getElementById(i),WEEK=7*864e5;
+let db,dl,rows=[],dayRows=[],stopDay,today='',user='',ac,chain=Promise.resolve();
+const iso=t=>{const d=new Date(t);return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())};
+const p=n=>String(n).padStart(2,'0');
+const date=t=>{const d=new Date(t);return p(d.getDate())+'-'+p(d.getMonth()+1)+'-'+d.getFullYear()};
+const time=t=>{const d=new Date(t);return p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds())};
+const dur=ms=>{const s=Math.max(0,Math.floor(ms/1000));return p(Math.floor(s/3600))+':'+p(Math.floor(s/60)%60)+':'+p(s%60)};
+function alertUser(ok){
+ try{ac=ac||new AudioContext();ac.resume();
+  (ok?[[880,0,.12],[1320,.13,.15]]:[[220,0,.25],[180,.32,.25],[150,.64,.4]]).forEach(([f,at,len])=>{
+   const o=ac.createOscillator(),g=ac.createGain(),t=ac.currentTime+at;o.type=ok?'sine':'square';o.frequency.value=f;g.gain.value=.3;o.connect(g).connect(ac.destination);o.start(t);o.stop(t+len)});
+  navigator.vibrate&&navigator.vibrate(ok?100:[300,100,300,100,500]);
+ }catch(e){}
+}
+function say(text,type){$('msg').textContent=text;$('msg').className=type||'';if(type)alertUser(type==='ok')}
+function setUser(u){user=u;$('uv').textContent=u||'Scan to start';$('hv').textContent=u?'Scan to start':'Scan to finish';$('cu').classList.toggle('on',!u);$('ch').classList.toggle('on',!!u)}
+async function handle(v){
+ if(!db)return say('Storage not connected. Scan not saved.','bad');
+ if(/^\d{10}$/.test(v)){
+  const ref=db.doc('hu/'+v),snap=await ref.get(),r=snap.exists?snap.data():null,now=Date.now();
+  if(r&&r.s>now-WEEK){
+   if(r.e){setUser('');return say('HU '+v+' is already completed.','bad')}
+   if(user){setUser('');return say('HU '+v+' is already in process by '+r.u+'. To finish, scan the HU only.','bad')}
+   await ref.set({u:r.u,s:r.s,e:now});return say('Completed HU '+v+' by '+r.u+' in '+dur(cache[v].e-r.s),'ok');
+  }
+  if(!user)return say('HU '+v+' not started. Scan User ID first.','bad');
+  await ref.set({u:user,s:now,e:0});say('Started HU '+v+' for '+user,'ok');return setUser('');
+ }
+ if(/^\d+$/.test(v))return say('Invalid HU: must be exactly 10 digits (got '+v.length+').','bad');
+ if(/^(?=.*[A-Z])(?=.*\d)[A-Z0-9]{2,20}$/.test(v)){setUser(v);return say('User '+v+' ready. Now scan the HU.','ok')}
+ say('Invalid scan. User ID needs letters and numbers. HU needs 10 digits.','bad');
+}
+$('in').addEventListener('keydown',e=>{
+ if(e.key!=='Enter'&&e.key!=='Tab')return;e.preventDefault();
+ const v=e.target.value.trim().toUpperCase();e.target.value='';if(!v)return;
+ chain=chain.then(()=>handle(v)).catch(e=>say(e.user||'Not saved. Check internet, then scan again.','bad'));
+});
+function row(r){
+ const el=document.createElement('button');el.className='row'+(r.e?' done':'');
+ el.innerHTML='<span><b></b><small></small></span><span><b></b><small></small></span>';
+ const [a,b,c,d]=el.querySelectorAll('b,small');
+ a.textContent=r.hu;b.textContent=r.u+', '+date(r.s)+' '+time(r.s);
+ c.textContent=dur((r.e||Date.now())-r.s);if(!r.e)c.dataset.s=r.s;d.textContent=r.e?'Completed':'In process';
+ el.onclick=()=>{show(true);setUser('');say(r.e?'HU '+r.hu+' is completed. Time '+dur(r.e-r.s):'Scan HU '+r.hu+' to finish ('+r.u+').')};
+ return el;
+}
+function fill(id,list,empty){$(id).replaceChildren(...list.map(row));if(!list.length)$(id).textContent=empty}
+function render(){
+ const cur=rows.filter(r=>r.s>Date.now()-WEEK),open=cur.filter(r=>!r.e);
+ const done=dayRows.filter(r=>r.e),qty={};
+ $('np').textContent=dayRows.length-done.length;$('nd').textContent=done.length;
+ done.forEach(r=>qty[r.u]=(qty[r.u]||0)+1);
+ const best=Object.entries(qty).sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0])).slice(0,4);
+ $('top').replaceChildren(...best.map(([u,n],i)=>{const el=document.createElement('div');el.style.cssText='display:flex;justify-content:space-between;gap:10px;padding:8px 0;border-top:1px solid var(--line);font-size:19px;font-weight:600';el.append(document.createElement('span'),document.createElement('span'));el.firstChild.textContent=(i+1)+'. '+u;el.lastChild.textContent=n+' HU';return el}));
+ if(!best.length)$('top').textContent='No completed HU on this date.';
+ fill('live',open,'No HU in process. Scan a User ID to begin.');
+ fill('last',[...dayRows].sort((a,b)=>(b.e||b.s)-(a.e||a.s)).slice(0,10),'No activity on this date.');
+}
+function watchDay(){
+ if(!db)return;if(stopDay)stopDay();dayRows=[];render();
+ const v=$('day').value,from=new Date(v+'T00:00:00').getTime(),to=new Date(from).setHours(24);
+ stopDay=db.collection('hu').where('s','>=',from).where('s','<',to).orderBy('s','desc').limit(1000).onSnapshot(q=>{dayRows=q.docs.map(d=>({hu:d.id,...d.data()}));render()},()=>say('Could not load that date. Reopen the app.','bad'));
+}
+function setDays(){
+ const now=iso(Date.now());if(now===today)return;
+ const follow=$('day').value===today||!$('day').value;today=now;
+ $('day').max=now;$('day').min=iso(new Date().setDate(new Date().getDate()-6));
+ if(follow){$('day').value=now;watchDay()}
+}
+$('day').onchange=()=>{const d=$('day'),v=d.value;if(!v||v<d.min||v>d.max)d.value=today;watchDay()};
+setInterval(()=>document.querySelectorAll('[data-s]').forEach(x=>x.textContent=dur(Date.now()-x.dataset.s)),1000);
+function show(s){$('scan').hidden=!s;$('dash').hidden=s;$('t1').setAttribute('aria-selected',s);$('t2').setAttribute('aria-selected',!s);if(s)$('in').focus()}
+$('t1').onclick=()=>show(true);$('t2').onclick=()=>show(false);
+$('cu').onclick=()=>{setUser('');say('Scan User ID.');$('in').focus()};
+$('ch').onclick=()=>{say(user?'Scan HU to start for '+user:'Scan an in-process HU to finish it.');$('in').focus()};
+async function exportCsv(day){
+ if(!dl)return alert2('Export is not available in this view.');
+ try{
+  let all=[],before=Date.now()+1,page;
+  do{page=(await db.collection('hu').where('s','<',before).orderBy('s','desc').limit(1000).get()).docs;
+   page.forEach(d=>all.push({hu:d.id,...d.data()}));if(page.length)before=all[all.length-1].s}while(page.length===1000);
+  const lines=all.filter(r=>r.s>Date.now()-WEEK&&(!day||iso(r.s)===day)).map(r=>[r.hu[0]==='0'?'="'+r.hu+'"':r.hu,date(r.s),time(r.s),r.e?time(r.e):'',r.e?dur(r.e-r.s):'',r.u].join(','));
+  await dl.save({filename:'SP_PickTrack_'+(day||'7days_'+iso(Date.now()))+'.csv',data:['HU_NO,Scan_Date,Scanned_Start_Time,Scanned_End_Time,Activity_Time,User_ID',...lines].join('\r\n')});
+ }catch(e){alert2('Export was not saved. Try again.')}
+}
+$('exp').onclick=()=>exportCsv($('day').value);$('expall').onclick=()=>exportCsv('');
+function alert2(t){$('exp').textContent=t;alertUser(false);setTimeout(()=>$('exp').textContent='Export CSV (selected date)',3000)}
+async function purge(){
+ try{const q=await db.collection('hu').where('s','<',Date.now()-WEEK).limit(500).get();
+  for(const d of q.docs)await db.doc('hu/'+d.id).delete()}catch(e){}
+}
+// Shared data through the Netlify function (/api/picks)
+let pass='',cache={};const subs=new Set();
+async function api(body){
+ const r=await fetch('/api/picks',{method:body?'POST':'GET',cache:'no-store',headers:{'x-passcode':encodeURIComponent(pass),'content-type':'application/json'},body:body&&JSON.stringify(body)});
+ const j=await r.json();
+ if(!r.ok)throw Object.assign(new Error(j.error),{user:j.error,status:r.status});
+ cache=j;subs.forEach(f=>f());return j;
+}
+const mk=(id,d)=>({id,exists:!!d,data:()=>d});
+const query=(f=[],max=Infinity)=>{
+ const run=()=>({docs:Object.entries(cache).filter(([,d])=>f.every(([k,op,v])=>op==='<'?d[k]<v:d[k]>=v)).sort((a,b)=>b[1].s-a[1].s).slice(0,max).map(([i,d])=>mk(i,d))});
+ return{where:(...a)=>query([...f,a],max),orderBy:()=>query(f,max),limit:n=>query(f,n),get:async()=>{await api();return run()},
+  onSnapshot:cb=>{const go=()=>cb(run());subs.add(go);go();return()=>subs.delete(go)}};
+};
+const cloudDb={collection:()=>query(),doc:path=>{const hu=path.split('/')[1];return{
+ get:async()=>mk(hu,(await api())[hu]),
+ set:async d=>{await api({hu,u:d.u,finish:!!d.e})},
+ delete:async()=>{}}}};
+async function connect(){
+ try{pass=localStorage.getItem('sp_pass')||''}catch(e){}
+ const box=document.createElement('div');box.style.cssText='position:fixed;inset:0;background:var(--bg);padding:48px 20px;z-index:9';
+ box.innerHTML='<div style="max-width:400px;margin:auto"><h1>SP PickTrack</h1><input type="password" placeholder="Team passcode" aria-label="Team passcode"><button style="width:100%;margin-top:10px">Open</button><p role="alert"></p></div>';
+ const open=async()=>{await api();try{localStorage.setItem('sp_pass',pass)}catch(e){}box.remove();setInterval(()=>{if(!document.hidden)api().catch(()=>say('Lost connection. Check internet.','bad'))},15000)};
+ if(pass)try{return await open()}catch(e){}
+ document.body.append(box);
+ await new Promise(ok=>box.querySelector('button').onclick=async()=>{pass=box.querySelector('input').value;try{await open();ok()}catch(e){box.querySelector('p').textContent=e.user||'Server not reachable. Check the Netlify deploy.';alertUser(false)}});
+}
+const localDl={save:async({filename,data})=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+data],{type:'text/csv'}));a.download=filename;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),1e4)}};
+(async()=>{
+ try{await connect();db=cloudDb}catch(e){}
+ dl=localDl;
+ if(!db){render();return say('Database not connected. Check the Netlify deploy.','bad')}
+ say('Ready. Scan User ID.');$('in').focus();
+ db.collection('hu').orderBy('s','desc').limit(1000).onSnapshot(q=>{rows=q.docs.map(d=>({hu:d.id,...d.data()}));render()},()=>say('Lost connection to data. Reopen the app.','bad'));
+ setDays();setInterval(setDays,6e4);
+ purge();setInterval(purge,36e5);
+})();
+</script></body></html>
