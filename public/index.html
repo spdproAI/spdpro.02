@@ -152,7 +152,7 @@ const cloudDb={collection:()=>query(),doc:path=>{const hu=path.split('/')[1];ret
 async function connect(){
  try{pass=localStorage.getItem('sp_pass')||''}catch(e){}
  const box=document.createElement('div');box.style.cssText='position:fixed;inset:0;background:var(--bg);padding:48px 20px;z-index:9';
- box.innerHTML='<div style="max-width:400px;margin:auto"><h1>SP PickTrack</h1><input type="password" placeholder="Team passcode" aria-label="Team passcode"><button style="width:100%;margin-top:10px">Open</button><p role="alert"></p></div>';
+ box.innerHTML='<div style="max-width:400px;margin:auto"><h1>SP PickTrack</h1><input type="password" placeholder="Team passcode" aria-label="Team passcode"><button style="width:100%;margin-top:25px">Open</button><p role="alert"></p></div>';
  const open=async()=>{await api();try{localStorage.setItem('sp_pass',pass)}catch(e){}box.remove();setInterval(()=>{if(!document.hidden)api().catch(()=>say('Lost connection. Check internet.','bad'))},15000)};
  if(pass)try{return await open()}catch(e){}
  document.body.append(box);
